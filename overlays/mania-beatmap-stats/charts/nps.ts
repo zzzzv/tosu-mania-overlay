@@ -1,5 +1,5 @@
 import * as echarts from 'echarts/core';
-import type { Beatmap, TimingPoint, ScrollVelocityPoint } from 'osu-mania-io';
+import { getMostCommonBeatLength, type Beatmap, type TimingPoint, type ScrollVelocityPoint } from 'osu-mania-io';
 
 let chart: echarts.EChartsType | null = null;
 
@@ -156,7 +156,10 @@ export const getSv = (beatmap: Beatmap) => {
   const endTime = getEndTime(beatmap);
   const timingPoints = getTimingPoints(beatmap);
   const svPoints = getSvPoints(beatmap);
-  const commonBeatLength = timingPoints[0]?.beatLength ?? 500;
+  // 以时值最长的 BPM 段（lazer 的 most common beat length）作为 SV=1 的基准：
+  // 慢速 BPM 起手的段落会显示成 <1，而不是被当成 1
+  const referenceBeatLength = getMostCommonBeatLength(beatmap, endTime);
+  const firstBeatLength = timingPoints[0]?.beatLength ?? referenceBeatLength;
 
   // 红线（非继承时间点）同时也会写入一个 SV=1 的控制点，所以每根红线都会把 SV 重置为 1；
   // 同一时间点上的绿线优先级更高，会覆盖这次重置。只按绿线递推会把上一段的 SV 带过红线，凭空画出 SV。
@@ -165,27 +168,25 @@ export const getSv = (beatmap: Beatmap) => {
     ...svPoints.map((sv): SvEvent => ({ time: sv.time, multiplier: sv.multiplier, isSv: true })),
   ].sort((a, b) => a.time - b.time || Number(a.isSv) - Number(b.isSv));
 
-  const raw: Record<number, number> = {};
+  const data: Record<number, number> = {};
   let lastVelocity = 1;
+  let velocityAtZero: number | undefined;
   for (const ev of events) {
     const tp = findLastTimingPoint(timingPoints, ev.time);
-    const beatLength = tp?.beatLength ?? commonBeatLength;
-    const velocity = (commonBeatLength / beatLength) * ev.multiplier;
-    raw[ev.time] = velocity;
+    const beatLength = tp?.beatLength ?? firstBeatLength;
+    const velocity = (referenceBeatLength / beatLength) * ev.multiplier;
+    data[ev.time] = velocity;
     lastVelocity = velocity;
+    if (ev.time <= 0) velocityAtZero = velocity;
   }
 
-  // 以第一段的速度为基准，匀速谱面就是一条平线（=1），不会因为第一段 BPM/SV 不是默认值而整体抬高
-  const times = Object.keys(raw).map(Number).sort((a, b) => a - b);
-  const base = raw[times[0]] || 1;
+  // 开头无控制点时按首段 BPM + SV=1 计算，不能用固定值 1
+  if (data[0] === undefined) data[0] = velocityAtZero ?? referenceBeatLength / firstBeatLength;
 
-  const data: Record<number, number> = {};
-  for (const time of times) data[time] = raw[time] / base;
-  if (data[0] === undefined) data[0] = 1;
-
+  const times = Object.keys(data).map(Number).sort((a, b) => a - b);
   // 曲线延伸到谱面结尾，保持当前速度（不要拉回 1，否则会在结尾画出假的 SV）
   const lastTime = times.length ? times[times.length - 1] : 0;
-  if (endTime > lastTime) data[endTime] = lastVelocity / base;
+  if (endTime > lastTime) data[endTime] = lastVelocity;
 
   const sorted: SvPoint[] = Object.entries(data)
     .map(([time, velocity]): SvPoint => [Number(time), velocity])
