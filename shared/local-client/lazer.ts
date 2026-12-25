@@ -59,29 +59,32 @@ export interface BeatmapScore {
   deletePending: boolean;
 }
 
+// Expanding these fields pulls in large object graphs (and `RealmUser` currently throws while
+// serializing `APIUser.PinnedBadge`), so score queries always skip them.
+const SCORE_NO_EXPAND = ['BeatmapInfo', 'Files', 'Ruleset', 'RealmUser', 'User'];
+
+function readUsername(item: Record<string, unknown>): string {
+  for (const user of [item.User, item.RealmUser]) {
+    if (typeof user === 'string') {
+      if (user && user !== 'RealmUser' && user !== 'User') return user;
+    } else if (typeof user === 'object' && user !== null && 'Username' in user) {
+      const username = String((user as { Username?: unknown }).Username ?? '');
+      if (username) return username;
+    }
+  }
+  return '';
+}
+
 export async function listBeatmapScores(beatmapHash: string): Promise<BeatmapScore[]> {
-  const result = await queryScores(`BeatmapHash="${beatmapHash}"`, 1, [
-    'BeatmapInfo',
-    'Files',
-    'Ruleset',
-  ]);
+  const result = await queryScores(`BeatmapHash="${beatmapHash}"`, 1, SCORE_NO_EXPAND);
 
   return result.items.flatMap((item) => {
     const hash = typeof item.Hash === 'string' ? item.Hash : '';
     if (!hash) return [];
 
-    // `User` was renamed to `RealmUser` in newer lazer schemas.
-    const user = item.RealmUser ?? item.User;
-    let username = '';
-    if (typeof user === 'string') {
-      username = user;
-    } else if (typeof user === 'object' && user !== null && 'Username' in user) {
-      username = String((user as { Username?: unknown }).Username ?? '');
-    }
-
     return [{
       hash,
-      username,
+      username: readUsername(item),
       date: typeof item.Date === 'string' ? item.Date : null,
       deletePending: item.DeletePending === true,
     }];
@@ -92,7 +95,11 @@ export async function getReplayFile(beatmapHash: string, createdAt: Date): Promi
   const date1 = new Date(createdAt.getTime() - 1000).toISOString().slice(0, -5);
   const date2 = new Date(createdAt.getTime() + 1000).toISOString().slice(0, -5);
   console.log(`Querying for replay with BeatmapHash="${beatmapHash}" and Date between ${date1} and ${date2}`);
-  const score = await queryScores(`BeatmapHash="${beatmapHash}" and Date>=${date1} and Date<=${date2}`, 1);
+  const score = await queryScores(
+    `BeatmapHash="${beatmapHash}" and Date>=${date1} and Date<=${date2}`,
+    1,
+    SCORE_NO_EXPAND,
+  );
   if (score.count === 0) throw new Error('No matching score found');
   const replayHash = score.items[0].Hash as string;
   const res = await getFile(replayHash);
